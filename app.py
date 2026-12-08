@@ -115,7 +115,6 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
         button.click(lambda: "", outputs=status, queue=False).then(
             run, inputs=[audio, *fields.values()], outputs=[status, transcript, srt_preview]
         )
-        # saved in the browser, named after the audio file: interview.mp3 -> interview.txt / interview.srt
         download_txt.click(None, inputs=[transcript, audio], js=SAVE_AS_JS.replace("EXT", ".txt"))
         download_srt.click(None, inputs=[srt_preview, audio], js=SAVE_AS_JS.replace("EXT", ".srt"))
 

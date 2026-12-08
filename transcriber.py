@@ -1,7 +1,4 @@
-"""Cohere Transcribe 2: load the model and turn one audio file into text and word timings.
-
-Free of UI code, so it can be used from Gradio, a script or tests alike.
-"""
+"""Cohere Transcribe 2: load the model and turn one audio file into text and word timings."""
 
 import multiprocessing
 import queue
@@ -23,7 +20,7 @@ _CJK = re.compile(r"[぀-ヿ一-鿿]")
 
 @dataclass
 class Options:
-    """Everything a user can change about one transcription (see docs/USER_SETTINGS.md)."""
+    """Everything a user can change about one transcription."""
 
     language: str | None = None  # None = auto-detect
     transcript_mode: str = "verbatim"  # or "clean"
