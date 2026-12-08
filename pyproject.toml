@@ -1,0 +1,17 @@
+[project]
+name = "cohere-transcribe-webui"
+version = "0.1.0"
+description = "Gradio web UI for CohereLabs/cohere-transcribe-2.0 with SRT subtitles"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "transformers[torch,audio]>=5.27",
+    "gradio>=6.33",
+    "torchcodec>=0.3",  # decodes M4A/AAC, MP4, WebM…; needs FFmpeg installed on the system
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]  # the app modules live in the project root
