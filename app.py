@@ -1,8 +1,6 @@
 """Gradio web UI: settings on the left, transcript and SRT on the right."""
 
-import tempfile
 import time
-from pathlib import Path
 
 import gradio as gr
 
@@ -14,9 +12,17 @@ LANGUAGE_NAMES = {
     "it": "Italian", "ja": "Japanese", "ko": "Korean", "nl": "Dutch", "pl": "Polish", "pt": "Portuguese",
     "vi": "Vietnamese", "zh": "Chinese",
 }
-LANGUAGE_CHOICES = [("Auto-detect", None)] + sorted((name, code) for code, name in LANGUAGE_NAMES.items())
+LANGUAGE_CHOICES = [("Auto-detect", "auto")] + sorted((name, code) for code, name in LANGUAGE_NAMES.items())
 MODES = [("Verbatim (keeps uh, repeats)", "verbatim"), ("Clean", "clean")]
-DTYPES = [("auto (bfloat16)", "auto"), ("bfloat16", "bfloat16"), ("float16", "float16"), ("float32", "float32")]
+DTYPES = [("bfloat16", "bfloat16"), ("float16", "float16"), ("float32", "float32")]
+SAVE_AS_JS = """(text, audio) => {
+    if (!text) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], {type: "text/plain"}));
+    link.download = (audio?.orig_name || "transcript").replace(/\\.[^.]+$/, "") + "EXT";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href));  // revoking at once can cancel the download in Firefox
+}"""
 PRECISIONS = [("10 ms (precise)", "10ms"), ("80 ms (faster)", "80ms")]
 SUBTITLE_DEFAULTS = {"max_chars": 84, "max_seconds": 6.0, "max_pause": 0.8}
 
@@ -31,7 +37,7 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
             with gr.Column():
                 audio = gr.Audio(sources=["upload", "microphone"], type="filepath", label="Audio")
                 fields["language"] = gr.Dropdown(
-                    LANGUAGE_CHOICES, value=d.language, label="Language",
+                    LANGUAGE_CHOICES, value=d.language or "auto", label="Language",
                     info="Pick the language for clips under 4 s; auto-detect is less reliable there",
                 )
                 fields["transcript_mode"] = gr.Radio(MODES, value=d.transcript_mode, label="Transcript mode")
@@ -43,13 +49,14 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
                 with gr.Accordion("Decoding", open=False):
                     fields["num_beams"] = gr.Slider(1, 8, value=d.num_beams, step=1, label="Beams", info="Above 1 disables timestamps / SRT")
                     fields["length_penalty"] = gr.Slider(0.0, 2.0, value=d.length_penalty, step=0.1, label="Length penalty", info="Beams only")
-                    fields["do_sample"] = gr.Checkbox(value=d.do_sample, label="Sampling (random, results vary)")
-                    with gr.Row():
-                        fields["temperature"] = gr.Slider(0.1, 2.0, value=d.temperature, step=0.05, label="Temperature")
-                        fields["top_p"] = gr.Slider(0.0, 1.0, value=d.top_p, step=0.05, label="Top-p")
-                    with gr.Row():
-                        fields["top_k"] = gr.Number(value=d.top_k, precision=0, minimum=0, label="Top-k (0 = off)")
-                        fields["min_p"] = gr.Slider(0.0, 1.0, value=d.min_p, step=0.01, label="Min-p")
+                    with gr.Group():
+                        fields["do_sample"] = gr.Checkbox(value=d.do_sample, label="Sampling (results vary)")
+                        with gr.Row():
+                            fields["temperature"] = gr.Slider(0.1, 2.0, value=d.temperature, step=0.05, label="Temperature")
+                            fields["top_p"] = gr.Slider(0.0, 1.0, value=d.top_p, step=0.05, label="Top-p")
+                        with gr.Row():
+                            fields["top_k"] = gr.Number(value=d.top_k, precision=0, minimum=0, label="Top-k (0 = off)")
+                            fields["min_p"] = gr.Slider(0.0, 1.0, value=d.min_p, step=0.01, label="Min-p")
                     fields["max_new_tokens"] = gr.Number(value=d.max_new_tokens, precision=0, minimum=1, label="Max new tokens (per 35 s chunk)")
 
                 with gr.Accordion("Vocabulary & repetition", open=False):
@@ -73,14 +80,13 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
                     fields["max_pause"] = gr.Slider(0.1, 3.0, value=SUBTITLE_DEFAULTS["max_pause"], step=0.1, label="Pause that starts a new subtitle (s)")
 
                 button = gr.Button("Transcribe", variant="primary")
+                status = gr.Markdown()
 
             with gr.Column():
-                transcript = gr.Textbox(label="Transcript", lines=6, buttons=["copy"])
-                # Code's own download icon can only save .txt for SRT, so only copy is kept
-                srt_preview = gr.Code(label="SRT preview", language=None, lines=10, buttons=["copy"])
-                download = gr.DownloadButton("Download .srt", variant="secondary", interactive=False)
-                # last, so it doesn't push the results below the audio box on the left
-                status = gr.Markdown()
+                download_txt, download_srt = gr.Button("⤓"), gr.Button("⤓")
+                transcript = gr.Textbox(label="Transcript", lines=10, max_lines=10, buttons=["copy", download_txt])
+                with gr.Column():  # own container, or Gradio merges adjacent textboxes into one box
+                    srt_preview = gr.Textbox(label="SRT preview", lines=20, max_lines=20, buttons=["copy", download_srt])
 
         def run(audio_path, *values, progress=gr.Progress()):
             if not audio_path:
@@ -91,6 +97,7 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
             settings["word_bias"] = {
                 str(word).strip(): float(bias) for word, bias in settings["word_bias"] or [] if str(word).strip() and bias
             }
+            settings["language"] = None if settings["language"] == "auto" else settings["language"]  # Gradio shows a None value as unselected
             options = Options(**settings)
 
             started = time.perf_counter()
@@ -100,21 +107,17 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
                 raise gr.Error(str(e)) from e
 
             srt = to_srt(result.words, sep="" if result.no_space else " ", **subtitle_settings) if result.words else ""
-            srt_file = None
-            if srt:
-                # shortcut: these temp folders are never cleaned up, fine for a local tool; clean them if it runs long-term
-                srt_file = Path(tempfile.mkdtemp()) / f"{Path(audio_path).stem}.srt"
-                srt_file.write_text(srt, encoding="utf-8")
             lines = [f"Done in {time.perf_counter() - started:.1f} s · {srt.count(' --> ')} subtitles"]
             lines += [f"⚠️ {warning}" for warning in result.warnings]
-            return (
-                "  \n".join(lines),
-                result.text,
-                srt,
-                gr.DownloadButton(value=srt_file, interactive=srt_file is not None),
-            )
+            return "  \n".join(lines), result.text, srt
 
-        button.click(run, inputs=[audio, *fields.values()], outputs=[status, transcript, srt_preview, download])
+        # clear the last run's status first, so the old "Done" line isn't shown while the next one runs
+        button.click(lambda: "", outputs=status, queue=False).then(
+            run, inputs=[audio, *fields.values()], outputs=[status, transcript, srt_preview]
+        )
+        # saved in the browser, named after the audio file: interview.mp3 -> interview.txt / interview.srt
+        download_txt.click(None, inputs=[transcript, audio], js=SAVE_AS_JS.replace("EXT", ".txt"))
+        download_srt.click(None, inputs=[srt_preview, audio], js=SAVE_AS_JS.replace("EXT", ".srt"))
 
     return demo
 

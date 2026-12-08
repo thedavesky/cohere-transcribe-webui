@@ -13,7 +13,7 @@ from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
 MODEL_ID = "CohereLabs/cohere-transcribe-2.0"
 LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
-DTYPES = {"auto": "auto", "bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
+DTYPES = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
 # 35 s chunks per generate call: keeps GPU memory flat on long recordings
 CHUNK_BATCH_SIZE = 8
 _CJK = re.compile(r"[぀-ヿ一-鿿]")
@@ -26,7 +26,7 @@ class Options:
     language: str | None = None  # None = auto-detect
     transcript_mode: str = "verbatim"  # or "clean"
     device: str = "cuda:0"
-    dtype: str = "auto"
+    dtype: str = "bfloat16"  # what the checkpoint's "auto" picks
     num_beams: int = 1
     length_penalty: float = 1.0
     do_sample: bool = False
@@ -56,8 +56,6 @@ class Result:
 def available_devices() -> list[tuple[str, str]]:
     """(label, device_map value) for each usable device, GPUs first."""
     gpus = [(f"GPU {i}: {torch.cuda.get_device_name(i)}", f"cuda:{i}") for i in range(torch.cuda.device_count())]
-    if len(gpus) > 1:
-        gpus.append(("Auto (split across GPUs)", "auto"))
     return gpus + [("CPU", "cpu")]
 
 
@@ -102,7 +100,7 @@ class Transcriber:
         # one transcription at a time: the model and the processor's boundary settings are shared
         self._lock = threading.Lock()
 
-    def load(self, device: str, dtype: str = "auto"):
+    def load(self, device: str, dtype: str = "bfloat16"):
         if self._model_key != (device, dtype):
             self._model = None  # free the old weights before loading the new ones
             if torch.cuda.is_available():
