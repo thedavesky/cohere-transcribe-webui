@@ -43,8 +43,8 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
                 fields["transcript_mode"] = gr.Radio(MODES, value=d.transcript_mode, label="Transcript mode")
 
                 with gr.Accordion("Hardware", open=False):
-                    fields["device"] = gr.Dropdown(devices, value=d.device, label="Device", info="Changing it reloads the model")
-                    fields["dtype"] = gr.Dropdown(DTYPES, value=d.dtype, label="Precision (dtype)", info="Changing it reloads the model")
+                    fields["device"] = gr.Dropdown(devices, value=d.device, label="Device")
+                    fields["dtype"] = gr.Dropdown(DTYPES, value=d.dtype, label="Precision (dtype)")
 
                 with gr.Accordion("Decoding", open=False):
                     fields["num_beams"] = gr.Slider(1, 8, value=d.num_beams, step=1, label="Beams", info="Above 1 disables timestamps / SRT")
@@ -125,7 +125,6 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
 def main():
     devices = available_devices()
     transcriber = Transcriber()
-    transcriber.load(devices[0][1])  # load now so the first click doesn't wait for it
     build_ui(transcriber, devices).launch()
 
 

@@ -3,6 +3,8 @@
 Free of UI code, so it can be used from Gradio, a script or tests alike.
 """
 
+import multiprocessing
+import queue
 import re
 import threading
 from collections.abc import Callable
@@ -90,40 +92,54 @@ def generation_kwargs(options: Options, tokenizer) -> dict:
 
 
 class Transcriber:
-    """Holds the processor and one loaded model; reloads the model when device or dtype change."""
+    """Runs each transcription in a fresh process, so the model and the CUDA context are gone when it ends."""
 
     def __init__(self, model_id: str = MODEL_ID):
         self.model_id = model_id
-        self.processor = AutoProcessor.from_pretrained(model_id)
-        self._model = None
-        self._model_key = None
-        # one transcription at a time: the model and the processor's boundary settings are shared
+        # one transcription at a time: two models at once could run out of GPU memory
         self._lock = threading.Lock()
 
     def load(self, device: str, dtype: str = "bfloat16"):
-        if self._model_key != (device, dtype):
-            self._model = None  # free the old weights before loading the new ones
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            self._model = AutoModelForSpeechSeq2Seq.from_pretrained(
-                self.model_id, device_map=device, dtype=DTYPES[dtype]
-            )
-            # Options.max_new_tokens replaces the config's max_length, which would otherwise warn on every call
-            self._model.generation_config.max_length = None
-            self._model_key = (device, dtype)
-        return self._model
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(self.model_id, device_map=device, dtype=DTYPES[dtype])
+        # Options.max_new_tokens replaces the config's max_length, which would otherwise warn on every call
+        model.generation_config.max_length = None
+        return model
 
     def transcribe(
         self, audio: str, options: Options, progress: Callable[[float, str], None] = lambda fraction, desc: None
     ) -> Result:
         """Transcribe one audio file (path or URL). Audio over 35 s is split and done in batches of chunks."""
         with self._lock:
-            return self._transcribe(audio, options, progress)
+            ctx = multiprocessing.get_context("spawn")  # fork would copy this process's CUDA state
+            messages = ctx.Queue()
+            worker = ctx.Process(target=_worker, args=(self.model_id, audio, options, messages), daemon=True)
+            worker.start()
+            try:
+                while True:
+                    try:
+                        kind, *payload = messages.get(timeout=1)
+                    except queue.Empty:
+                        if worker.is_alive():
+                            continue
+                        try:  # it may have sent its last message just before exiting
+                            kind, *payload = messages.get(timeout=5)
+                        except queue.Empty:
+                            raise RuntimeError(f"Transcription process died (exit code {worker.exitcode})") from None
+                    if kind == "progress":
+                        progress(*payload)
+                    elif kind == "error":
+                        raise RuntimeError(payload[0])
+                    else:
+                        return payload[0]
+            finally:
+                worker.join(timeout=10)
+                if worker.is_alive():
+                    worker.kill()
 
     def _transcribe(self, audio, o: Options, progress) -> Result:
         progress(0.0, "Loading model")
         model = self.load(o.device, o.dtype)
-        p = self.processor
+        p = AutoProcessor.from_pretrained(self.model_id)
         p.word_boundary_window_frames = o.word_boundary_window_frames
         p.word_boundary_penalty = o.word_boundary_penalty
         p.word_boundary_min_duration_frames = o.word_boundary_min_duration_frames
@@ -184,3 +200,12 @@ class Transcriber:
         no_space = o.language in ("zh", "ja") or (o.language is None and bool(_CJK.search("".join(texts))))
         progress(1.0, "Done")
         return Result(text=("" if no_space else " ").join(texts), words=words, no_space=no_space, warnings=warnings)
+
+
+def _worker(model_id: str, audio: str, options: Options, messages) -> None:
+    """Child process: transcribe and send progress, then the Result or the error text, back to the parent."""
+    try:
+        result = Transcriber(model_id)._transcribe(audio, options, lambda fraction, desc: messages.put(("progress", fraction, desc)))
+        messages.put(("done", result))
+    except Exception as e:  # sent as text: not every exception survives pickling
+        messages.put(("error", str(e) or type(e).__name__))
