@@ -1,6 +1,7 @@
 """Gradio web UI: settings on the left, transcript and SRT on the right."""
 
 import time
+from pathlib import Path
 
 import gradio as gr
 
@@ -15,11 +16,11 @@ LANGUAGE_NAMES = {
 LANGUAGE_CHOICES = [("Auto-detect", "auto")] + sorted((name, code) for code, name in LANGUAGE_NAMES.items())
 MODES = [("Verbatim (keeps uh, repeats)", "verbatim"), ("Clean", "clean")]
 DTYPES = [("bfloat16", "bfloat16"), ("float16", "float16"), ("float32", "float32")]
-SAVE_AS_JS = """(text, audio) => {
+SAVE_AS_JS = """(text, name) => {
     if (!text) return;
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([text], {type: "text/plain"}));
-    link.download = (audio?.orig_name || "transcript").replace(/\\.[^.]+$/, "") + "EXT";
+    link.download = (name || "transcript") + "EXT";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href));  // revoking at once can cancel the download in Firefox
 }"""
@@ -87,6 +88,8 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
                 transcript = gr.Textbox(label="Transcript", lines=10, max_lines=10, buttons=["copy", download_txt])
                 with gr.Column():  # own container, or Gradio merges adjacent textboxes into one box
                     srt_preview = gr.Textbox(label="SRT preview", lines=20, max_lines=20, buttons=["copy", download_srt])
+                # name of the audio the shown transcript came from, not the one selected now
+                transcript_name = gr.Textbox(visible="hidden")  # kept in the DOM so the download JS can read it
 
         def run(audio_path, *values, progress=gr.Progress()):
             if not audio_path:
@@ -109,14 +112,14 @@ def build_ui(transcriber: Transcriber, devices: list[tuple[str, str]]) -> gr.Blo
             srt = to_srt(result.words, sep="" if result.no_space else " ", **subtitle_settings) if result.words else ""
             lines = [f"Done in {time.perf_counter() - started:.1f} s · {srt.count(' --> ')} subtitles"]
             lines += [f"⚠️ {warning}" for warning in result.warnings]
-            return "  \n".join(lines), result.text, srt
+            return "  \n".join(lines), result.text, srt, Path(audio_path).stem
 
         # clear the last run's status first, so the old "Done" line isn't shown while the next one runs
         button.click(lambda: "", outputs=status, queue=False).then(
-            run, inputs=[audio, *fields.values()], outputs=[status, transcript, srt_preview]
+            run, inputs=[audio, *fields.values()], outputs=[status, transcript, srt_preview, transcript_name]
         )
-        download_txt.click(None, inputs=[transcript, audio], js=SAVE_AS_JS.replace("EXT", ".txt"))
-        download_srt.click(None, inputs=[srt_preview, audio], js=SAVE_AS_JS.replace("EXT", ".srt"))
+        download_txt.click(None, inputs=[transcript, transcript_name], js=SAVE_AS_JS.replace("EXT", ".txt"))
+        download_srt.click(None, inputs=[srt_preview, transcript_name], js=SAVE_AS_JS.replace("EXT", ".srt"))
 
     return demo
 
