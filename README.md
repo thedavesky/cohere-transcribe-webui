@@ -25,6 +25,15 @@ python3 -m venv .venv
 
 Open http://localhost:7860. The first start downloads the model (about 4.3 GB).
 
+## Docker
+
+```bash
+docker build -t cohere-transcribe .
+docker run --gpus all -p 7860:7860 -v hf-cache:/root/.cache/huggingface cohere-transcribe
+```
+
+Leave out `--gpus all` to run on CPU; with it, the host needs the NVIDIA Container Toolkit. The `hf-cache` volume keeps the model between runs.
+
 ## Test
 
 ```bash
